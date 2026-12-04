@@ -1,0 +1,169 @@
+name: Publish snap
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snap-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BRANCH: ${{ github.ref_name }}
+  SNAP_NAME: matter-all-clusters-app
+
+jobs:
+  build:
+    name: Build snap (${{ matrix.arch }})
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      channel: ${{ steps.source.outputs.channel }}
+      destination: ${{ steps.source.outputs.destination }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: source
+        run: |
+          /usr/bin/python3 .github/scripts/check-chip-ref.py "$BRANCH"
+          commit=$(git rev-parse HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Building $BRANCH at $commit for ${{ matrix.arch }}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $BRANCH == main ]]; then
+            echo 'channel=latest/candidate' >> "$GITHUB_OUTPUT"
+            echo 'destination=latest/stable' >> "$GITHUB_OUTPUT"
+          else
+            echo 'channel=latest/edge' >> "$GITHUB_OUTPUT"
+            echo 'destination=latest/beta' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: snapcore/action-build@v1
+        id: snapcraft
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snap-${{ github.run_attempt }}-${{ matrix.arch }}
+          path: ${{ steps.snapcraft.outputs.snap }}
+          if-no-files-found: error
+
+  publish:
+    name: Upload snap (${{ matrix.arch }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: snap-${{ github.run_attempt }}-${{ matrix.arch }}
+      - run: sudo snap install snapcraft --classic
+      - name: Upload to the channel
+        env:
+          EXPECTED: ${{ needs.build.outputs.commit }}
+          CHANNEL: ${{ needs.build.outputs.channel }}
+          GH_TOKEN: ${{ github.token }}
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ (github.ref == 'refs/heads/main' && secrets.STORE_LOGIN_MAIN) || (github.ref == 'refs/heads/dev' && secrets.STORE_LOGIN_DEV) || '' }}
+        run: |
+          : "${SNAPCRAFT_STORE_CREDENTIALS:?Missing Store upload credential}"
+          if [[ $BRANCH == dev && $GITHUB_RUN_ATTEMPT != 1 ]]; then
+            echo "::error::Start a new weekly build instead of retrying an old upstream snapshot"; exit 1
+          fi
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq '.object.sha')
+          [[ $head == "$EXPECTED" ]] || { echo "::error::Superseded $BRANCH commit"; exit 1; }
+          files=(*.snap)
+          [[ ${#files[@]} == 1 && -f ${files[0]} ]]
+          snapcraft upload --release="$CHANNEL" "${files[0]}"
+
+  test:
+    name: Test published snap (${{ matrix.arch }})
+    needs: [build, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: snap-${{ github.run_attempt }}-${{ matrix.arch }}
+          path: uploaded
+      - uses: ./.github/actions/test-snap
+        with:
+          snap-channel: ${{ needs.build.outputs.channel }}
+          log-artifact: store-tests-${{ github.run_attempt }}-${{ matrix.arch }}
+      - name: Verify installed Store artifact matches this upload
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          revision=$(snap list "$SNAP_NAME" | awk 'NR == 2 {print $3}')
+          [[ $revision =~ ^[0-9]+$ ]]
+          digest=$(sha256sum uploaded/*.snap | awk '{print $1}')
+          echo "$digest  /var/lib/snapd/snaps/${SNAP_NAME}_${revision}.snap" | sudo sha256sum --check
+          echo "$revision" > revision.txt
+          echo "Passed: $SNAP_NAME $ARCH revision $revision ($digest)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload tested revision
+        uses: actions/upload-artifact@v7
+        with:
+          name: revisions-${{ matrix.arch }}
+          path: revision.txt
+          if-no-files-found: error
+
+  promote:
+    name: Promote snap
+    needs: [build, test]
+    if: needs.build.outputs.destination != 'latest/stable' || vars.SNAP_PROMOTE_STABLE == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: revisions-amd64
+          path: revisions/amd64
+      - uses: actions/download-artifact@v8
+        with:
+          name: revisions-arm64
+          path: revisions/arm64
+      - run: sudo snap install snapcraft --classic
+      - name: Release the tested revisions
+        env:
+          EXPECTED: ${{ needs.build.outputs.commit }}
+          DESTINATION: ${{ needs.build.outputs.destination }}
+          GH_TOKEN: ${{ github.token }}
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ (github.ref == 'refs/heads/main' && secrets.STORE_LOGIN_STABLE) || (github.ref == 'refs/heads/dev' && secrets.STORE_LOGIN_DEV) || '' }}
+        run: |
+          : "${SNAPCRAFT_STORE_CREDENTIALS:?Missing Store release credential}"
+          if [[ $BRANCH == dev && $GITHUB_RUN_ATTEMPT != 1 ]]; then
+            echo "::error::Start a new weekly build instead of promoting an old upstream snapshot"; exit 1
+          fi
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq '.object.sha')
+          [[ $head == "$EXPECTED" ]] || { echo "::error::Superseded $BRANCH commit"; exit 1; }
+          snapcraft status "$SNAP_NAME" --track latest >> "$GITHUB_STEP_SUMMARY"
+          for arch in amd64 arm64; do
+            revision=$(cat "revisions/$arch/revision.txt")
+            [[ $revision =~ ^[0-9]+$ ]] || { echo "::error::No tested $arch revision"; exit 1; }
+            snapcraft release "$SNAP_NAME" "$revision" "$DESTINATION"
+          done

@@ -16,6 +16,15 @@ sudo snap connect matter-all-clusters-app:avahi-control
 sudo snap connect matter-all-clusters-app:bluez
 ```
 
+## Channels
+
+| Channel | Content |
+| --- | --- |
+| `latest/stable` | Connected Home over IP releases that passed the tests in this repository |
+| `latest/candidate` | The release under test before it moves to stable |
+| `latest/beta` | The last weekly build of upstream `master` that passed the tests |
+| `latest/edge` | Weekly builds of upstream `master`, moved to beta only when the tests pass |
+
 ## Development
 
 ### Build the snap
