@@ -28,7 +28,7 @@ func UpgradeAllClustersApp(t *testing.T) {
 			utils.SnapInstallFromFile(t, env.SnapPath()),
 		)
 	} else {
-		utils.SnapRefresh(t, shared.AllClustersSnap, "latest/edge")
+		utils.SnapRefresh(t, shared.AllClustersSnap, env.SnapChannel())
 	}
 }
 
