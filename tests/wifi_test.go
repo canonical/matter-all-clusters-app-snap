@@ -6,6 +6,7 @@ import (
 
 	"all-clusters-tests/local"
 	"all-clusters-tests/shared"
+	"github.com/canonical/matter-snap-testing/env"
 	"github.com/canonical/matter-snap-testing/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,9 @@ func TestAllClustersAppWiFi(t *testing.T) {
 
 	t.Cleanup(func() {
 		utils.SnapDumpLogs(t, start, shared.ChipToolSnap)
-		utils.SnapRemove(t, shared.ChipToolSnap)
+		if env.Teardown() {
+			utils.SnapRemove(t, shared.ChipToolSnap)
+		}
 	})
 
 	// Install all clusters app
@@ -32,7 +35,9 @@ func TestAllClustersAppWiFi(t *testing.T) {
 
 	t.Cleanup(func() {
 		utils.SnapDumpLogs(t, start, shared.AllClustersSnap)
-		utils.SnapRemove(t, shared.AllClustersSnap)
+		if env.Teardown() {
+			utils.SnapRemove(t, shared.AllClustersSnap)
+		}
 	})
 
 	// Setup all clusters app
