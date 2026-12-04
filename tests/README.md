@@ -16,6 +16,9 @@ Environment variables can modify the test functionality. Refer to these in
 [the documentation](https://pkg.go.dev/github.com/canonical/matter-snap-testing/env)
 of the `matter-snap-testing` Go package.
 
+`TEARDOWN=false` keeps the snaps installed after the tests. The CI workflows use
+this to verify that the revision installed from the Store is the one just uploaded.
+
 ## Run Thread tests
 
 For running Thread tests, two Radio Co-Processors (RCPs) are needed for both local and remote machines.
